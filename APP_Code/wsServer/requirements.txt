@@ -1,0 +1,18 @@
+# Web Server and WebSocket
+tornado>=6.0.0
+
+# HTTP Requests
+requests>=2.25.0
+
+# Deep Learning Framework
+torch>=1.9.0
+
+# Numerical Computing
+numpy>=1.21.0
+
+# YAML Configuration Parser
+PyYAML>=5.4.0
+
+# Progress Bar
+tqdm>=4.62.0
+
