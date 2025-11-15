@@ -5,6 +5,7 @@ import threading
 import time
 import inference
 import queue
+import torch
 
 # Emotion name to VA values mapping (matches inputForModel.json)
 EMOTION_MAP = {
@@ -33,6 +34,18 @@ result_queue = queue.Queue()
 emo = None
 musicPath = "test_data.txt"
 pre_out = None
+
+# Check GPU availability and print status
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+if torch.cuda.is_available():
+    print(f"✓ GPU Detected: {torch.cuda.get_device_name(0)}")
+    print(f"✓ CUDA Version: {torch.version.cuda}")
+    print(f"✓ GPU Memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.2f} GB")
+    print("✓ Using GPU for inference")
+else:
+    print("⚠ WARNING: No GPU detected! Using CPU (will be very slow)")
+    print("  For real-time performance, you need a GPU with CUDA support")
+    print(f"  Current device: {device}")
 
 
 def processThread():

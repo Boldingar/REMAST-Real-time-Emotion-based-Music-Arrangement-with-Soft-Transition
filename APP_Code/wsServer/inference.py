@@ -17,6 +17,11 @@ device = 'cuda' if torch.cuda.is_available() else 'cpu'
 NOTE_LENGTH = 256
 CHORD_LENGTH = 16
 
+# Generation parameters for better coherence
+TEMPERATURE = 0.8  # Lower = more deterministic/coherent, Higher = more random (0.5-1.5 range)
+TOP_K = 50  # Consider top K most likely tokens (0 = disabled, use all)
+TOP_P = 0.9  # Nucleus sampling - consider tokens until cumulative prob reaches this (0.0-1.0)
+
 
 '''
 @param emotion: 长度 16的VA序列 
@@ -43,18 +48,70 @@ def inference(model, emotion, music_file_pth, pre_outs=None):
     }
     now_datas['chord_in'][:, 1:] = 0
     now_datas['note_in'][:, 1:] = 0
-    # inference note
+    # inference note with improved sampling for coherence
     for i in range(NOTE_LENGTH):
         outs = model(now_datas, pre_outs)
         note_logit = outs['note'].view(
             batch_size, NOTE_LENGTH + 1, -1)[:, i, :]
-        _, note_ids = torch.topk(note_logit, k=1)
+        
+        # Apply temperature and sampling for better coherence
+        note_logit = note_logit / TEMPERATURE
+        
+        # Top-K filtering
+        if TOP_K > 0:
+            top_k_logits, top_k_indices = torch.topk(note_logit, min(TOP_K, note_logit.size(-1)), dim=-1)
+            # Create a mask to zero out non-top-k logits
+            mask = torch.full_like(note_logit, float('-inf'))
+            mask.scatter_(-1, top_k_indices, top_k_logits)
+            note_logit = mask
+        
+        # Apply softmax
+        probs = torch.softmax(note_logit, dim=-1)
+        
+        # Top-P (nucleus) sampling
+        if TOP_P > 0 and TOP_P < 1.0:
+            sorted_probs, sorted_indices = torch.sort(probs, descending=True, dim=-1)
+            cumsum_probs = torch.cumsum(sorted_probs, dim=-1)
+            # Create mask for tokens to remove (those beyond TOP_P threshold)
+            sorted_indices_to_remove = cumsum_probs > TOP_P
+            sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+            sorted_indices_to_remove[..., 0] = False
+            # Scatter sorted tensors back to original ordering
+            indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
+            probs = probs.masked_fill(indices_to_remove, 0.0)
+            probs = probs / (probs.sum(dim=-1, keepdim=True) + 1e-10)  # Add small epsilon to avoid division by zero
+        
+        # Sample from the distribution
+        note_ids = torch.multinomial(probs, num_samples=1).squeeze(-1)
+        
         for n, nid in enumerate(note_ids):
             now_datas['note_in'][n, i + 1] = nid
-    # res
+    # res - use the final output with same sampling
     note_logit = outs['note']
     notes = []
-    _, note_ids = torch.topk(note_logit, k=1)
+    
+    # Apply same sampling to final output
+    note_logit = note_logit / TEMPERATURE
+    if TOP_K > 0:
+        top_k_logits, top_k_indices = torch.topk(note_logit, min(TOP_K, note_logit.size(-1)), dim=-1)
+        mask = torch.full_like(note_logit, float('-inf'))
+        mask.scatter_(-1, top_k_indices, top_k_logits)
+        note_logit = mask
+    
+    probs = torch.softmax(note_logit, dim=-1)
+    
+    if TOP_P > 0 and TOP_P < 1.0:
+        sorted_probs, sorted_indices = torch.sort(probs, descending=True, dim=-1)
+        cumsum_probs = torch.cumsum(sorted_probs, dim=-1)
+        sorted_indices_to_remove = cumsum_probs > TOP_P
+        sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+        sorted_indices_to_remove[..., 0] = False
+        indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
+        probs = probs.masked_fill(indices_to_remove, 0.0)
+        probs = probs / (probs.sum(dim=-1, keepdim=True) + 1e-10)
+    
+    note_ids = torch.multinomial(probs, num_samples=1).squeeze(-1)
+    
     for nid in note_ids:
         note = id2notes[str(nid.item())]
         if note in ['S', 'E', 'P']:
@@ -68,7 +125,11 @@ def inference(model, emotion, music_file_pth, pre_outs=None):
 
     chord_logit = outs['chord']
     chords = []
-    _, chord_ids = torch.topk(chord_logit, k=1)
+    
+    # Apply temperature sampling to chords as well
+    chord_logit = chord_logit / TEMPERATURE
+    chord_probs = torch.softmax(chord_logit, dim=-1)
+    chord_ids = torch.multinomial(chord_probs, num_samples=1).squeeze(-1)
 
     for cid in chord_ids:
         chord = id2chords[str(cid.item())]
@@ -102,11 +163,29 @@ def buildPlaySeq(res):
         
 
 median = DualMuThera(emo_fusion_type='median').to(device)
+median.eval()  # Set to evaluation mode
+
+# Print device status
+if device == 'cuda':
+    print(f"✓ Using GPU: {torch.cuda.get_device_name(0)}")
+else:
+    print(f"⚠ Using CPU (GPU not available)")
+
+print(f"✓ Generation parameters: Temperature={TEMPERATURE}, Top-K={TOP_K}, Top-P={TOP_P}")
+
 # checkpoint file path
 ckpt_pth = None
+# IMPORTANT: Set ckpt_pth to your trained model checkpoint path
+# Example: ckpt_pth = "path/to/your/model.pth"
 if ckpt_pth:
+    print(f"Loading checkpoint from: {ckpt_pth}")
     median_ckpt = torch.load(ckpt_pth, map_location=device)
     median.load_state_dict(median_ckpt)
+    print("✓ Trained model weights loaded")
+else:
+    print("⚠ WARNING: No checkpoint loaded! Model is using random/untrained weights.")
+    print("  This will produce incoherent music. Please load a trained checkpoint.")
+    print("  Set ckpt_pth in inference.py to your model checkpoint path.")
 
 if __name__ == '__main__':
     # res, pre_out = inference(median, [(0.1, 0.1) for _ in range(

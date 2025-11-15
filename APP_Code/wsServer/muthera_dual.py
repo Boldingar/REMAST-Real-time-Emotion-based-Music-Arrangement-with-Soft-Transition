@@ -71,7 +71,8 @@ class DualMuThera(nn.Module):
         B X (4 + 2) struct
         B X (3 + 3) contour
         '''
-        cur_VA = now_input['emotion'].float()
+        # Preserve the dtype of the input emotion tensor
+        cur_VA = now_input['emotion']
         if not pre_output:
             predict_VA = 0
             emotions = self.pos_emotion_embed(self.emotion_embed(cur_VA))
